@@ -1157,46 +1157,188 @@ let height = window.innerHeight;
 const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // ------------------------------------------------------------------
-// 1. 音效 Web Audio（沿用原本的程序化音效）
+// 1. 音效 Web Audio（軟糖泡靈專屬的可愛音效）
 // ------------------------------------------------------------------
 let audioCtx = null;
 let soundEnabled = false;
+let masterGain = null;
 
 function initAudio() {
     if (!audioCtx) {
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return;
         audioCtx = new AC();
+        masterGain = audioCtx.createGain();
+        masterGain.gain.value = 0.9;
+        masterGain.connect(audioCtx.destination);
     }
     if (audioCtx.state === 'suspended') audioCtx.resume();
 }
 
+// 單一「嘟—」音：三角波/正弦波為主，圓潤不刺耳，可選滑音與顫音（可愛的 wobble）
+function toneAt(t0, freq, dur, opts = {}) {
+    const { type = 'sine', vol = 0.16, slideTo = null, vibrato = 0, vibratoRate = 11, attack = 0.012 } = opts;
+    const now = audioCtx.currentTime + t0;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), now + dur * 0.8);
+    if (vibrato) {
+        const lfo = audioCtx.createOscillator();
+        const lfoGain = audioCtx.createGain();
+        lfo.type = 'sine';
+        lfo.frequency.value = vibratoRate;
+        lfoGain.gain.value = vibrato;
+        lfo.connect(lfoGain); lfoGain.connect(osc.frequency);
+        lfo.start(now); lfo.stop(now + dur + 0.05);
+    }
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.0005, vol), now + attack);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    osc.connect(gain); gain.connect(masterGain);
+    osc.start(now); osc.stop(now + dur + 0.05);
+}
+
+// 一聲「啵」：濾波白噪音短爆，像泡泡破掉或黏住的聲音
+function popAt(t0, freq, dur, vol = 0.22) {
+    const now = audioCtx.currentTime + t0;
+    const bufSize = Math.ceil(audioCtx.sampleRate * dur);
+    const buf = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < bufSize; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / bufSize);
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf;
+    const bp = audioCtx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = freq;
+    bp.Q.value = 2.2;
+    const gain = audioCtx.createGain();
+    gain.gain.setValueAtTime(vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+    src.connect(bp); bp.connect(gain); gain.connect(masterGain);
+    src.start(now);
+}
+
+// 五聲音階的音高表，用來拼可愛的旋律小片段
+const NOTE = { C4: 261.6, D4: 293.7, E4: 329.6, G4: 392.0, A4: 440.0, C5: 523.3, D5: 587.3, E5: 659.3, G5: 784.0, A5: 880.0, C6: 1046.5 };
+
+// 生物發聲：兩顆微微錯開音高的振盪器疊在一起（像真的喉嚨會有的粗糙感），
+// 經過一個會掃過頻率的帶通濾波器（類似母音共鳴腔），外加一層氣音雜訊——
+// 聽起來才像活的小動物在「叫」，而不是電子鈴聲
+function creatureVoice(t0, freq0, freq1, dur, opts = {}) {
+    const { type = 'sawtooth', vol = 0.15, breath = 0.18, filterFreq = 1200, filterQ = 2.2, vibrato = null } = opts;
+    const now = audioCtx.currentTime + t0;
+    const jitter = 0.985 + Math.random() * 0.03;   // 每次叫聲音高都有一點點不一樣，不會太機械
+    const f0 = freq0 * jitter, f1 = freq1 * jitter;
+
+    const filt = audioCtx.createBiquadFilter();
+    filt.type = 'bandpass';
+    filt.Q.value = filterQ;
+    filt.frequency.setValueAtTime(Math.max(80, filterFreq * 0.55), now);
+    filt.frequency.exponentialRampToValueAtTime(Math.max(80, filterFreq), now + dur * 0.4);
+    filt.frequency.exponentialRampToValueAtTime(Math.max(80, filterFreq * 0.7), now + dur);
+    const gain = audioCtx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(vol, now + Math.min(0.02, dur * 0.2));
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    filt.connect(gain); gain.connect(masterGain);
+
+    [1, 1.012].forEach((detune) => {
+        const osc = audioCtx.createOscillator();
+        osc.type = type;
+        osc.frequency.setValueAtTime(f0 * detune, now);
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1 * detune), now + dur * 0.82);
+        osc.connect(filt);
+        osc.start(now); osc.stop(now + dur + 0.05);
+    });
+    if (vibrato) {
+        const lfo = audioCtx.createOscillator();
+        const lfoGain = audioCtx.createGain();
+        lfo.type = 'sine'; lfo.frequency.value = vibrato.rate || 16;
+        lfoGain.gain.value = vibrato.depth || f0 * 0.03;
+        lfo.connect(lfoGain); lfoGain.connect(filt.frequency);
+        lfo.start(now); lfo.stop(now + dur + 0.05);
+    }
+    if (breath > 0) {
+        const bufSize = Math.ceil(audioCtx.sampleRate * dur);
+        const buf = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < bufSize; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / bufSize);
+        const src = audioCtx.createBufferSource();
+        src.buffer = buf;
+        const bp = audioCtx.createBiquadFilter();
+        bp.type = 'bandpass'; bp.frequency.value = filterFreq; bp.Q.value = 1.1;
+        const ng = audioCtx.createGain();
+        ng.gain.setValueAtTime(breath * vol, now);
+        ng.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+        src.connect(bp); bp.connect(ng); ng.connect(masterGain);
+        src.start(now);
+    }
+}
+
+const SFX = {
+    // 游動突進：短促上揚的「唧！」一聲，像小動物蹬了一下
+    dash:    () => { creatureVoice(0, 240, 420, 0.14, { type: 'sawtooth', vol: 0.13, breath: 0.16, filterFreq: 1500 }); },
+    // 吐出泡泡環：先「啵」一下泡泡，再混一口短促的吐氣
+    spit:    () => { popAt(0, 900, 0.1, 0.15); creatureVoice(0, 360, 520, 0.1, { type: 'triangle', vol: 0.1, breath: 0.3, filterFreq: 1800 }); },
+    // 泡泡環收攏包住軟糖：黏黏的「啵啾」
+    wrap:    () => { popAt(0, 650, 0.1, 0.2); toneAt(0.03, 700, 0.1, { type: 'sine', vol: 0.1, slideTo: 980 }); },
+    // 拉回來融進大泡泡：喉嚨裡咕嚕吞下去的聲音
+    gulp:    () => { creatureVoice(0, 320, 200, 0.14, { type: 'sawtooth', vol: 0.14, breath: 0.3, filterFreq: 700, filterQ: 1.6, vibrato: { rate: 20, depth: 60 } }); creatureVoice(0.11, 230, 150, 0.12, { type: 'sawtooth', vol: 0.11, breath: 0.25, filterFreq: 550 }); },
+    // 張嘴咬一口：兩下軟軟帶氣音的「嗯咂、嗯咂」
+    chomp:   () => { creatureVoice(0, 220, 160, 0.07, { type: 'square', vol: 0.13, breath: 0.4, filterFreq: 900 }); creatureVoice(0.09, 190, 140, 0.08, { type: 'square', vol: 0.12, breath: 0.38, filterFreq: 800 }); },
+    // 消化完、吹氣讓泡泡變大：一口氣吹脹的「呼嗚～」
+    puff:    () => { creatureVoice(0, 150, 330, 0.34, { type: 'sawtooth', vol: 0.14, breath: 0.35, filterFreq: 650, filterQ: 1.8, vibrato: { rate: 7, depth: 20 } }); },
+    // 長出身體／脖子／眼睛／腳丫：四個音階逐漸升高的清亮鈴聲（成長提示音，不是叫聲）
+    grow_body: () => { toneAt(0, NOTE.C5, 0.22, { type: 'sine', vol: 0.13, vibrato: 6 }); },
+    grow_neck: () => { toneAt(0, NOTE.D5, 0.22, { type: 'sine', vol: 0.13, vibrato: 6 }); },
+    grow_eyes: () => { toneAt(0, NOTE.E5, 0.22, { type: 'sine', vol: 0.13, vibrato: 6 }); },
+    grow_feet: () => { toneAt(0, NOTE.G5, 0.26, { type: 'sine', vol: 0.14, vibrato: 6 }); },
+    // 眨眼：極短極輕的「噠」
+    blink:   () => { popAt(0, 1400, 0.03, 0.05); },
+    // 時之心撞到泡膜：輕輕一下的「叮」
+    heartbounce: () => { toneAt(0, 760, 0.07, { type: 'sine', vol: 0.06 }); },
+    // 吃到軟糖（舊呼叫點沿用）：開心的短促一聲「啾！」
+    eat:     () => { creatureVoice(0, 480, 680, 0.1, { type: 'triangle', vol: 0.12, breath: 0.15, filterFreq: 2000 }); },
+    // 受傷：軟軟的「嗚～」下滑帶氣音，難過但不恐怖
+    injure:  () => { creatureVoice(0, 340, 170, 0.32, { type: 'sawtooth', vol: 0.14, breath: 0.28, filterFreq: 1000, filterQ: 1.7, vibrato: { rate: 6, depth: 25 } }); },
+    // 結繭倒帶：一串下降的水晶音，像慢慢睡著
+    cyst:    () => { [NOTE.A5, NOTE.E5, NOTE.C5, NOTE.G4].forEach((f, i) => toneAt(i * 0.1, f, 0.22, { type: 'sine', vol: 0.11, vibrato: 8 })); },
+    // 水螅固著、孵化：悶悶的、從海床冒出來的輕「噗」加一聲矇住的小叫
+    hatch:   () => { popAt(0, 260, 0.14, 0.18); creatureVoice(0.05, 160, 260, 0.22, { type: 'triangle', vol: 0.1, breath: 0.3, filterFreq: 500, filterQ: 1.5 }); },
+    // 重生：開心的上升小琶音，尾巴再加一聲清亮的「啾！」
+    rebirth: () => { [NOTE.C5, NOTE.E5, NOTE.G5, NOTE.C6].forEach((f, i) => toneAt(i * 0.08, f, 0.22, { type: 'triangle', vol: 0.13, vibrato: 10 })); creatureVoice(0.32, 520, 720, 0.14, { type: 'triangle', vol: 0.11, breath: 0.12, filterFreq: 2000 }); },
+    // 死亡／被吃掉：先是一聲驚恐的尖叫（音高陡降、氣音＋顫音加重），再接三個下降音，難過但溫柔地收尾
+    death:   () => {
+        creatureVoice(0, 1150, 260, 0.42, { type: 'sawtooth', vol: 0.19, breath: 0.45, filterFreq: 2400, filterQ: 2.4, vibrato: { rate: 24, depth: 180 } });
+        [NOTE.A4, NOTE.E4, NOTE.C4].forEach((f, i) => toneAt(0.32 + i * 0.16, f, 0.3, { type: 'sine', vol: 0.12, vibrato: 6 }));
+    },
+    // 換造型：清亮的單一鈴音
+    twinkle: () => { toneAt(0, NOTE.A5, 0.18, { type: 'sine', vol: 0.12, vibrato: 14 }); },
+    // 確認用的小提示音（例如打開音效）
+    ding:    () => { toneAt(0, NOTE.C5, 0.07, { type: 'sine', vol: 0.12 }); toneAt(0.08, NOTE.G5, 0.12, { type: 'sine', vol: 0.12 }); },
+    // 天敵出現：警覺但不恐怖的兩音提示
+    alert:   () => { toneAt(0, 440, 0.12, { type: 'triangle', vol: 0.13 }); toneAt(0.14, 370, 0.14, { type: 'triangle', vol: 0.12 }); }
+};
+
+SFX.rebirth_stare = SFX.rebirth;   // 舊呼叫點沿用同一段重生音
+
+// 高頻事件（眨眼、心臟撞壁）加節流，避免吵雜
+const sfxCooldown = {};
+const SFX_MIN_GAP = { blink: 1.2, heartbounce: 0.5 };
+
 function playEldritchSFX(type) {
     if (!soundEnabled || !audioCtx) return;
-    try {
+    const gap = SFX_MIN_GAP[type];
+    if (gap) {
         const now = audioCtx.currentTime;
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-        const presets = {
-            dash:          ['sine',     95, 260, 'exp', 0.12, 0.3],
-            eat:           ['sine',    340, 760, 'exp', 0.08, 0.16],
-            injure:        ['sawtooth',190,  36, 'exp', 0.22, 0.6],
-            rebirth_stare: ['triangle',110, 440, 'exp', 0.22, 0.9],
-            death:         ['sawtooth',110,  28, 'lin', 0.26, 0.9]
-        };
-        const p = presets[type];
-        if (!p) return;
-        osc.type = p[0];
-        osc.frequency.setValueAtTime(p[1], now);
-        if (p[3] === 'exp') osc.frequency.exponentialRampToValueAtTime(p[2], now + p[5] * 0.75);
-        else osc.frequency.linearRampToValueAtTime(p[2], now + p[5] * 0.95);
-        gain.gain.setValueAtTime(p[4], now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + p[5]);
-        osc.start(now);
-        osc.stop(now + p[5]);
-    } catch (e) {}
+        if (sfxCooldown[type] !== undefined && now - sfxCooldown[type] < gap) return;
+        sfxCooldown[type] = now;
+    }
+    const fn = SFX[type];
+    if (!fn) return;
+    try { fn(); } catch (e) {}
 }
 
 // ------------------------------------------------------------------
@@ -1221,8 +1363,9 @@ const bgTex = (() => {
     t.magFilter = THREE.LinearFilter;
     return t;
 })();
-scene.background = bgTex;
-scene.fog = new THREE.FogExp2(0x2b2662, 0.0115);
+scene.background = new THREE.Color(0x120f30);   // 果凍穹頂沒蓋到的角落用深紫墊底
+scene.fog = new THREE.FogExp2(0x453a7e, 0.0095);
+
 
 const camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 600);
 camera.position.set(0, 12, 54);
@@ -1245,6 +1388,30 @@ const composer = new THREE.EffectComposer(renderer);
 composer.addPass(new THREE.RenderPass(scene, camera));
 const bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(width, height), 0.6, 0.5, 0.96);
 composer.addPass(bloomPass);
+
+// 最後一道：電影感暗角＋輕微分級＋底片顆粒，讓整個畫面看起來更「高級」
+const gradeUniforms = { tDiffuse: { value: null }, uTime: { value: 0 }, uRes: { value: new THREE.Vector2(width, height) } };
+const gradePass = new THREE.ShaderPass({
+    uniforms: gradeUniforms,
+    vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position, 1.0); }`,
+    fragmentShader: `
+        uniform sampler2D tDiffuse; uniform float uTime; uniform vec2 uRes;
+        varying vec2 vUv;
+        float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+        void main() {
+            vec3 col = texture2D(tDiffuse, vUv).rgb;
+            vec2 c = vUv - 0.5;
+            float vig = smoothstep(0.0, 1.0, 1.0 - dot(c, c) * 1.05);
+            col *= mix(0.74, 1.0, vig);
+            col = mix(col, col * col * (3.0 - 2.0 * col), 0.22);
+            col += vec3(0.014, 0.0, -0.01) * (1.0 - col);
+            col += vec3(0.02, 0.012, -0.004) * col;
+            float grain = (hash(vUv * uRes + uTime * 60.0) - 0.5) * 0.022;
+            col += grain;
+            gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+        }`
+});
+composer.addPass(gradePass);
 
 // 光源 Lighting：上方微弱天光 + 生物本身的微光
 scene.add(new THREE.HemisphereLight(0xffc6e0, 0x2a2060, 0.6));
@@ -1408,6 +1575,65 @@ const GLSL_NOISE = `
         return mix(mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y), mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y), f.z);
     }
     float fbm(vec3 p) { return 0.55 * vnoise(p) + 0.3 * vnoise(p * 2.1) + 0.15 * vnoise(p * 4.3); }`;
+
+// 果凍海穹頂：一層一層軟軟的果凍色，交界線會緩緩起伏晃動（像果凍在抖），
+// 上面灑下搖曳的光束，還有細小的糖霜閃光，取代原本死板的垂直漸層背景
+const jellyUniforms = { uTime: { value: 0 } };
+const jellySkyMat = new THREE.ShaderMaterial({
+    uniforms: jellyUniforms,
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    vertexShader: `
+        varying vec3 vPos;
+        void main() {
+            vPos = position;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+    fragmentShader: `
+        uniform float uTime;
+        varying vec3 vPos;
+        ${GLSL_NOISE}
+        void main() {
+            vec3 d = normalize(vPos);
+            float h = d.y * 0.5 + 0.5;
+            // 果凍層的交界線不是死直線，而是會緩緩起伏、像整塊果凍在輕輕晃動
+            float wob = fbm(vec3(d.x * 2.1, uTime * 0.05, d.z * 2.1)) * 0.1
+                      + fbm(vec3(d.x * 5.2 + 11.0, uTime * 0.09, d.z * 5.2)) * 0.035;
+            float hh = clamp(h + wob, 0.0, 1.0);
+            vec3 c1 = vec3(0.88, 0.72, 0.93);   // 水面附近：粉紫果凍光
+            vec3 c2 = vec3(0.64, 0.55, 0.87);   // 薰衣草紫
+            vec3 c3 = vec3(0.42, 0.36, 0.70);   // 葡萄紫
+            vec3 c4 = vec3(0.27, 0.24, 0.52);   // 深紫
+            vec3 c5 = vec3(0.14, 0.13, 0.32);   // 海床附近的深夜紫
+            vec3 col = mix(c5, c4, smoothstep(0.0, 0.22, hh));
+            col = mix(col, c3, smoothstep(0.2, 0.46, hh));
+            col = mix(col, c2, smoothstep(0.42, 0.72, hh));
+            col = mix(col, c1, smoothstep(0.66, 0.97, hh));
+            // 每一層交界處一條亮亮的果凍光澤
+            float band = smoothstep(0.018, 0.0, abs(hh - 0.22)) + smoothstep(0.018, 0.0, abs(hh - 0.46))
+                       + smoothstep(0.018, 0.0, abs(hh - 0.72));
+            col += band * vec3(1.0, 0.95, 1.0) * 0.35;
+            // 從水面灑下來的光束，慢慢左右搖曳
+            float ang = atan(d.z, d.x);
+            float ray = 0.0;
+            for (int i = 0; i < 4; i++) {
+                float fi = float(i);
+                float sway = sin(uTime * 0.11 + fi * 2.3) * 0.3;
+                ray += pow(max(0.0, cos(ang - fi * 1.65 - sway)), 22.0);
+            }
+            col += ray * smoothstep(0.1, 1.0, h) * vec3(1.0, 0.92, 0.97) * 0.12;
+            // 糖霜般的細小閃光顆粒
+            float sparkle = pow(max(0.0, vnoise(d * 70.0 + uTime * 0.6)), 22.0) * 1.8;
+            col += sparkle * vec3(1.0, 0.96, 1.0) * smoothstep(0.08, 0.9, h);
+            gl_FragColor = vec4(col, 1.0);
+        }`
+});
+const jellySky = new THREE.Mesh(new THREE.SphereGeometry(280, 32, 20), jellySkyMat);
+jellySky.renderOrder = -10;
+jellySky.frustumCulled = false;
+scene.add(jellySky);
+
 const BASIC_VERT = `
     varying vec3 vN; varying vec3 vView; varying vec3 vObj;
     void main() {
@@ -1519,7 +1745,8 @@ const bubbleUniforms = {
     uPodsB: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] },
     uPodsC: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] },
     uTime: { value: 0 }, uFilmBias: { value: 0 }, uTint: { value: new THREE.Color(0xffffff) },
-    uFrost: { value: 0 }, uAlert: { value: 0 }, uThin: { value: 0 }
+    uFrost: { value: 0 }, uAlert: { value: 0 }, uThin: { value: 0 },
+    uFeedGlow: { value: 0 }, uFeedGlowColor: { value: new THREE.Color(0xffd27a) }
 };
 const bubbleMat = new THREE.ShaderMaterial({
     uniforms: bubbleUniforms,
@@ -1545,6 +1772,7 @@ const bubbleMat = new THREE.ShaderMaterial({
         }`,
     fragmentShader: `
         uniform float uTime; uniform float uFilmBias; uniform vec3 uTint; uniform float uFrost; uniform float uAlert; uniform float uThin;
+        uniform float uFeedGlow; uniform vec3 uFeedGlowColor;
         varying vec3 vN; varying vec3 vView; varying vec3 vDir; varying float vGoo;
         ${GLSL_NOISE}
         void main() {
@@ -1591,6 +1819,9 @@ const bubbleMat = new THREE.ShaderMaterial({
 
             // 警戒：泡膜泛紅閃爍
             col = mix(col, col * vec3(1.5, 0.45, 0.5) + vec3(0.18, 0.0, 0.02) * fres, uAlert);
+
+            // 吃到軟糖：整顆泡泡從裡面透出暖色的光，邊緣更亮，像吞下一口發光糖水
+            col += uFeedGlowColor * uFeedGlow * (0.22 + fres * 1.1 + 0.3 * (1.0 - fres));
 
             gl_FragColor = vec4(col, 1.0);
         }`,
@@ -1941,6 +2172,43 @@ for (let i = 0; i < HEART_TRAIL; i++) {
     heartTrail.push(sp);
 }
 let heartSpin = 0;
+
+// 器官：糖蜜胃囊——消化中的軟糖暫存在這裡，吃得越飽、剛吞下去的時候，它就脹得越大越亮
+const stomachMat = new THREE.MeshStandardMaterial({
+    color: 0xffb65a, roughness: 0.22, metalness: 0,
+    transparent: true, opacity: 0.5, emissive: 0xff8a2a, emissiveIntensity: 0.25
+});
+const stomachOrgan = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 18), stomachMat);
+stomachOrgan.scale.set(1, 0.72, 0.9);
+stomachOrgan.renderOrder = 5;
+// 掛在 bodyGroup（跟心臟、記憶泡泡同一層），不要塞進實心的軟糖身體裡會被整個擋住，
+// 要讓它待在身體跟外層泡泡之間的空隙，才看得見
+bodyGroup.add(stomachOrgan);
+const stomachHalo = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: haloTex, color: 0xffb65a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false
+}));
+stomachHalo.renderOrder = 5;
+bodyGroup.add(stomachHalo);
+
+// 器官：發光脈管網——仿真正水母的放射管系統，從正中央放射出去，隨心跳一起明滅
+// 同樣掛在 bodyGroup：從身體中心往外伸，伸進實心身體的那一段會被身體的深度擋住看不到（像真的被肉包住），
+// 伸出身體範圍、進到身體與泡泡之間空隙的那一段才會發光顯現出來
+const CANAL_N = 6;
+const canals = [];
+const canalGroup = new THREE.Group();
+bodyGroup.add(canalGroup);
+for (let i = 0; i < CANAL_N; i++) {
+    const ang = (i / CANAL_N) * Math.PI * 2;
+    const tilt = (Math.random() - 0.5) * 0.6;
+    const end = new THREE.Vector3(Math.cos(ang) * 1.35, Math.sin(i * 1.7) * 0.5 + tilt, Math.sin(ang) * 1.1);
+    const mid = end.clone().multiplyScalar(0.55).add(new THREE.Vector3(0, 0.1 * Math.sin(i), 0));
+    const curve = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0, 0), mid, end]);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffe0b0, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+    const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.045, 6, false), mat);
+    tube.renderOrder = 4;
+    canalGroup.add(tube);
+    canals.push({ mesh: tube, mat, phase: Math.random() * 6.28 });
+}
 const heartPos = new THREE.Vector3(3.2, 1.2, 1.0);
 const heartVel = new THREE.Vector3(1.7, 0.9, 1.1);
 let heartSquash = 0;
@@ -1949,7 +2217,11 @@ const _hn = new THREE.Vector3();
 // 生長進度：0 = 什麼都沒有 → 先吹出泡泡 → 身體像泡泡一樣脹出來 → 長出脖子和眼睛 → 長出腳丫
 let birth = 0;
 let growth = 1;
-function startBirth() { birth = 0; bub.R = 0.3; bub.vR = 0; }
+const grownFlags = { body: false, neck: false, eyes: false, feet: false };
+function startBirth() {
+    birth = 0; bub.R = 0.3; bub.vR = 0;
+    grownFlags.body = grownFlags.neck = grownFlags.eyes = grownFlags.feet = false;
+}
 function easeOutElastic(t) {
     if (t <= 0) return 0;
     if (t >= 1) return 1;
@@ -2096,6 +2368,44 @@ for (let i = 0; i < MAX_MEM; i++) {
     memBubbles.push({ mesh: m, target: 0, pop: 0, phase: (i / MAX_MEM) * Math.PI * 2, tilt: (Math.random() - 0.5) * 0.9, speed: 0.4 + Math.random() * 0.3, size: 0.38 + Math.random() * 0.14 });
 }
 let memCount = 0;
+
+// 器官：記憶結晶核——記憶泡泡的家，長得像一顆坑坑疤疤的小行星，裂縫裡透出記憶的光，
+// 外面繞著一圈會自己轉的光環，就定在泡泡們繞行的軌道上，每顆記憶泡泡繞過去時都會「回家」亮一下再繼續飄
+const crystalMat = new THREE.MeshStandardMaterial({
+    color: 0x6a5f8c, roughness: 0.85, metalness: 0.05, transparent: true, opacity: 0.92,
+    emissive: 0xb8a8ff, emissiveIntensity: 0.3
+});
+const crystalGeo = (() => {
+    const g = new THREE.IcosahedronGeometry(1, 3);   // 細分夠高，坑疤才會圓潤不生硬
+    const pa = g.attributes.position;
+    const ph1 = Math.random() * 10, ph2 = Math.random() * 10;
+    for (let k = 0; k < pa.count; k++) {
+        const x = pa.getX(k), y = pa.getY(k), z = pa.getZ(k);
+        // 大起伏（整體不規則的小行星輪廓）疊小坑疤（表面的隕石坑顆粒感）
+        const bump = 1 + 0.22 * Math.sin(x * 2.3 + ph1) * Math.sin(y * 2.7 + z * 1.8 + ph2)
+                       + 0.09 * Math.sin(x * 7.0 + z * 5.0) * Math.sin(y * 6.0 - x * 3.0);
+        pa.setXYZ(k, x * bump, y * bump, z * bump);
+    }
+    g.computeVertexNormals();
+    return g;
+})();
+const memCrystal = new THREE.Mesh(crystalGeo, crystalMat);
+memCrystal.scale.setScalar(0.001);
+memCrystal.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+memGroup.add(memCrystal);
+const memCrystalHalo = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: haloTex, color: 0xd8c8ff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false
+}));
+memGroup.add(memCrystalHalo);
+// 小行星外面的光環：扁扁一圈，繞著斜斜的軸自己轉，像土星環一樣
+const memRingMat = new THREE.MeshBasicMaterial({
+    color: 0xe6daff, transparent: true, opacity: 0, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false
+});
+const memRing = new THREE.Mesh(new THREE.RingGeometry(1.5, 2.3, 48), memRingMat);
+memRing.rotation.x = Math.PI * 0.42;
+memRing.rotation.y = Math.random() * Math.PI;
+memGroup.add(memRing);
+const memDockAngle = Math.random() * Math.PI * 2;   // 晶核就定在軌道上的一個固定角度
 function setRings(level) {
     const n = Math.min(MAX_MEM, Math.max(1, level));
     for (let i = 0; i < MAX_MEM; i++) {
@@ -2289,7 +2599,7 @@ const bub = {
     modes: [0, 0, 0, 0, 0, 0], modeAmp: [0, 0, 0, 0, 0, 0],
     modeFreq: [5.1, 6.3, 6.9, 7.8, 8.6, 9.4], modePhase: [0, 1.3, 2.1, 0.7, 2.9, 1.8],
     coreOff: new THREE.Vector3(), vCore: new THREE.Vector3(),
-    prevVel: new THREE.Vector3(), neck: 0, puff: 0, blowWobble: 0
+    prevVel: new THREE.Vector3(), neck: 0, puff: 0, blowWobble: 0, feedGlow: 0
 };
 function shellTargetRadius() { return 3.9 + 4.4 * creatureState.maturity; }
 function bubbleWorldRadius() { return bub.R * creatureGroup.scale.x; }
@@ -2396,8 +2706,10 @@ function blowPuff(amount) {
     creatureState.maturity = Math.min(1, creatureState.maturity + amount);
     bub.vR += 5.5;
     bub.puff = 1;
+    bub.feedGlow = 1;
     mouthOpen = 1;
     exciteWobble(0.07);
+    playEldritchSFX('puff');
     spawn3DBurst(creatureState.pos.clone().add(new THREE.Vector3(0, -0.5, 2)), MORPH_THEMES[currentMorphIndex].burst, 5, 0.25);
 }
 
@@ -2423,6 +2735,17 @@ const wand = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.11, 12, 40), polypSk
 wand.rotation.x = Math.PI / 2;
 wand.position.y = 1.72;
 polypGroup.add(stalk, hydranth, wand);
+
+// 器官：備用心臟——水螅固著期預藏在芽苞裡的心臟，隨著快要吹出新的自己而逐漸亮起、跳快
+const heart2Uniforms = { uCol: { value: new THREE.Color(0x8893c9) }, uGlow: { value: new THREE.Color(0xd7dcff) }, uBeat: { value: 0 }, uRewind: { value: 0 }, uTime: { value: 0 } };
+const heart2Mat = new THREE.ShaderMaterial({ uniforms: heart2Uniforms, vertexShader: heartMat.vertexShader, fragmentShader: heartMat.fragmentShader, transparent: true });
+const heart2 = new THREE.Mesh(heartGeo, heart2Mat);
+heart2.position.set(0, 1.75, 0.15);
+heart2.scale.setScalar(0.001);
+polypGroup.add(heart2);
+const heart2Halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: haloTex, color: 0xd7dcff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+heart2Halo.position.copy(heart2.position);
+polypGroup.add(heart2Halo);
 const polypTentMat = makeTubeMat(0.2);
 for (let k = 0; k < 8; k++) {
     const a = (k / 8) * Math.PI * 2;
@@ -2437,6 +2760,7 @@ function applyMorphTheme(idx) {
     const t = MORPH_THEMES[idx];
     bubbleUniforms.uFilmBias.value = t.filmBias;
     bubbleUniforms.uTint.value.setHex(t.filmTint);
+    bubbleUniforms.uFeedGlowColor.value.setHex(t.heartGlow);
     memUniforms.uFilmBias.value = t.filmBias + 0.2;
     // 軟糖的顏色：同一個色相，但飽和度拉高（軟糖本來就很鮮豔）
     const gumCol = new THREE.Color(t.core).lerp(new THREE.Color(t.coreDeep), 0.55);
@@ -2450,6 +2774,9 @@ function applyMorphTheme(idx) {
     heartUniforms.uCol.value.setHex(t.heart); heartUniforms.uGlow.value.setHex(t.heartGlow);
     heartHalo.material.color.setHex(t.heartGlow);
     for (const sp of heartTrail) sp.material.color.setHex(t.heartGlow);
+    for (const c of canals) c.mat.color.setHex(t.heartGlow);
+    for (const k of distantKin) { k.body.material.color.setHex(t.filmTint); k.spark.material.color.setHex(t.heartGlow); }
+    crystalMat.emissive.setHex(t.heartGlow); memCrystalHalo.material.color.setHex(t.heartGlow);
     tentMat.uniforms.uBase.value.setHex(t.tent); tentMat.uniforms.uTip.value.setHex(t.tentTip);
     polypTentMat.uniforms.uBase.value.setHex(t.tent); polypTentMat.uniforms.uTip.value.setHex(t.tentTip);
     polypSkinMat.color.setHex(t.core); polypSkinMat.emissive.setHex(t.coreDeep);
@@ -2530,6 +2857,8 @@ let blinkTimer = 2.5, blink = 0, handAngle = 0, prevStage = 'MEDUSA';
 function updateCreatureVisual(dt, time, stage, pulse, stare) {
     bodyGroup.visible = stage !== 'DEAD';
     bubbleUniforms.uTime.value = time;
+    jellyUniforms.uTime.value = time;
+    gradeUniforms.uTime.value = time;
     memUniforms.uTime.value = time;
 
     tentMat.uniforms.uTime.value = time;
@@ -2618,6 +2947,8 @@ function updateCreatureVisual(dt, time, stage, pulse, stare) {
 
     // 吹氣：身體先吸氣壓扁、再「呼」地拉長，嘴巴冒出一個小 o
     bub.puff = Math.max(0, bub.puff - dt * 2.0);
+    bub.feedGlow = Math.max(0, bub.feedGlow - dt * 0.9);
+    bubbleUniforms.uFeedGlow.value = bub.feedGlow;
     const pf = Math.min(1, bub.puff);
     const inhale = pf > 0.6 ? Math.sin((1 - pf) / 0.4 * Math.PI * 0.5) : 0;
     const exhale = pf <= 0.6 ? Math.sin(pf / 0.6 * Math.PI) : 0;
@@ -2629,6 +2960,10 @@ function updateCreatureVisual(dt, time, stage, pulse, stare) {
     const gNeck = growPart(0.48, 0.66);         // 脖子像芽一樣往上冒
     const gEyes = growPart(0.6, 0.8);           // 眼睛像花苞一樣冒出來
     const gFeet = growPart(0.76, 0.96);         // 最後長出腳丫
+    if (!grownFlags.body && gBody > 0.04) { grownFlags.body = true; playEldritchSFX('grow_body'); }
+    if (!grownFlags.neck && gNeck > 0.04) { grownFlags.neck = true; playEldritchSFX('grow_neck'); }
+    if (!grownFlags.eyes && gEyes > 0.04) { grownFlags.eyes = true; playEldritchSFX('grow_eyes'); }
+    if (!grownFlags.feet && gFeet > 0.04) { grownFlags.feet = true; playEldritchSFX('grow_feet'); }
     bodyJiggle = Math.max(0, bodyJiggle - dt * 2.5);
     const jig = Math.sin(time * 22) * 0.06 * bodyJiggle;
     bodyMesh.scale.set(Math.max(0.001, gBody) * (1 + jig), Math.max(0.001, gBody) * (1 - jig), Math.max(0.001, gBody) * 0.92 * (1 + jig));
@@ -2689,6 +3024,7 @@ function updateCreatureVisual(dt, time, stage, pulse, stare) {
                 heartVel.addScaledVector(_hn, -1.85 * vn);
                 exciteWobble(Math.min(0.045, 0.01 + vn * 0.012));
                 heartSquash = 1;
+                playEldritchSFX('heartbounce');
             }
             heartPos.setLength(wall);
         }
@@ -2738,15 +3074,59 @@ function updateCreatureVisual(dt, time, stage, pulse, stare) {
     const rate = 3.0 + (1 - creatureState.maturity) * 1.6 + creatureState.stress * 0.03;
     organState.bpm = Math.round(rate / (Math.PI * 2) * 60);
 
+    // ---- 器官：糖蜜胃囊（掛在身體下前方、泡泡內側的空隙，跟著消化中的顆數脹大、吃東西瞬間更亮）----
+    const coreScaleNow = Math.max(0.001, coreGroup.scale.x);
+    const fill = Math.min(1, organState.digesting / 6);
+    const stomachOffset = _tmp.set(0, -1.05, 0.55).multiplyScalar(coreScaleNow).add(coreGroup.position);
+    stomachOrgan.position.copy(stomachOffset);
+    stomachHalo.position.copy(stomachOffset);
+    const stomachScale = coreScaleNow * (0.4 + fill * 0.42 + bub.feedGlow * 0.12);
+    stomachOrgan.scale.set(stomachScale * 1.05, stomachScale * 0.78, stomachScale * 0.95);
+    stomachMat.opacity = 0.3 + fill * 0.3 + bub.feedGlow * 0.25;
+    stomachMat.emissiveIntensity = 0.15 + fill * 0.45 + bub.feedGlow * 0.8;
+    stomachHalo.scale.setScalar(2.0 * stomachScale * (1 + bub.feedGlow * 0.6));
+    stomachHalo.material.opacity = Math.max(0.001, gHeart) * (0.12 + fill * 0.2 + bub.feedGlow * 0.45);
+
+    // ---- 器官：發光脈管網（從身體中心往外放射，隨心跳明滅，像真的水母放射管）----
+    canalGroup.position.copy(coreGroup.position);
+    canalGroup.scale.setScalar(coreScaleNow * Math.max(0.001, gHeart) * 1.35);
+    canals.forEach((c, i) => {
+        const wave = 0.5 + 0.5 * Math.sin(time * 2.4 - i * 0.5 + c.phase);
+        c.mat.opacity = (0.06 + pulse * 0.32) * (0.6 + 0.4 * wave);
+    });
+
     // ---- 記憶泡泡 ----
     const orbit = (CORE_R * CORE_VIS + bub.R) * 0.5 + 0.2;
+    let memDockGlow = 0;
     for (const m of memBubbles) {
         m.pop = Math.max(0, m.pop - dt * 1.5);
         const a = m.phase + time * m.speed;
         m.mesh.position.set(Math.cos(a) * orbit, Math.sin(a * 1.3) * orbit * 0.35 + Math.sin(a) * m.tilt * orbit * 0.4, Math.sin(a) * orbit);
         const tgt = m.target * m.size * (1 + Math.sin(m.pop * Math.PI) * 0.9) * THREE.MathUtils.smoothstep(growth, 0.3, 0.5);
         m.mesh.scale.setScalar(THREE.MathUtils.lerp(m.mesh.scale.x, Math.max(0.001, tgt), 1 - Math.exp(-dt * 8)));
+        if (m.target > 0) {
+            const angDiff = Math.atan2(Math.sin(a - memDockAngle), Math.cos(a - memDockAngle));
+            memDockGlow = Math.max(memDockGlow, Math.max(0, 1 - Math.abs(angDiff) / 0.4));
+        }
     }
+    // 記憶結晶核：就定在軌道上同一個角度，慢慢自轉；有記憶泡泡繞過去時「回家」亮一下
+    const crystalBase = 0.5 * THREE.MathUtils.smoothstep(growth, 0.3, 0.5);
+    memCrystal.position.set(Math.cos(memDockAngle) * orbit, Math.sin(memDockAngle * 1.3) * orbit * 0.35, Math.sin(memDockAngle) * orbit);
+    memCrystalHalo.position.copy(memCrystal.position);
+    memCrystal.rotation.x += dt * 0.3;
+    memCrystal.rotation.y += dt * 0.45;
+    memCrystal.scale.setScalar(Math.max(0.001, crystalBase * (1 + memDockGlow * 0.4)));
+    crystalMat.emissiveIntensity = 0.25 + memDockGlow * 0.9;
+    crystalMat.opacity = 0.55 + memDockGlow * 0.35;
+    memCrystalHalo.scale.setScalar(1.6 * crystalBase * (1 + memDockGlow * 0.8));
+    memCrystalHalo.material.opacity = crystalBase > 0.01 ? (0.15 + memDockGlow * 0.5) : 0;
+    // 小行星的光環：跟著小行星一起定在軌道上，自己朝另一個方向慢慢轉，像土星環一樣繞著核心轉
+    memRing.position.copy(memCrystal.position);
+    memRing.rotation.y += dt * 0.55;
+    memRing.rotation.z += dt * 0.08;
+    memRing.scale.setScalar(Math.max(0.001, crystalBase * (1 + memDockGlow * 0.4)));
+    memRingMat.opacity = crystalBase > 0.01 ? (0.22 + memDockGlow * 0.4) : 0;
+    memRingMat.color.setHex(memDockGlow > 0.5 ? 0xffffff : 0xe6daff);
 
     // ---- 泡泡環：瞄準 → 吐出 → 飛過去 → 收成小泡泡包住軟糖 → 拉回來 → 併進大泡泡 ----
     ringMat.uniforms.uTime.value = time;
@@ -2769,7 +3149,7 @@ function updateCreatureVisual(dt, time, stage, pulse, stare) {
                 ringMesh.visible = true;
                 ringMat.uniforms.uFade.value = 1;
                 exciteWobble(0.02);
-                playEldritchSFX('dash');
+                playEldritchSFX('spit');
             }
         } else if (grab.phase === 'fly') {
             // 3. 泡泡環邊轉邊飛過去，越飛越大
@@ -2804,7 +3184,7 @@ function updateCreatureVisual(dt, time, stage, pulse, stare) {
             capMesh.scale.setScalar(Math.max(0.001, grab.capR * easeOutBack(k)));
             const sq = Math.sin(k * Math.PI) * 0.12;
             sp.mesh.scale.set(sp.baseScale * (1 - sq), sp.baseScale * (1 + sq), sp.baseScale * (1 - sq));
-            if (k >= 1) { ringMesh.visible = false; grab.phase = 'reel'; grab.t = 0; grab.vel.set(0, 0, 0); }
+            if (k >= 1) { ringMesh.visible = false; grab.phase = 'reel'; grab.t = 0; grab.vel.set(0, 0, 0); playEldritchSFX('wrap'); }
         } else if (grab.phase === 'reel') {
             // 5. 把包著軟糖的小泡泡拉回來，越拉越快
             grab.t += dt;
@@ -2823,6 +3203,8 @@ function updateCreatureVisual(dt, time, stage, pulse, stare) {
             // 6. 碰到大泡泡就融進去，軟糖連同小泡泡一起進到泡泡裡
             if (d < bubbleWorldRadius() + grab.capR * 0.3) {
                 feedStomach(0.09, grab.pos, sp.flavor);
+                bub.feedGlow = Math.min(1, bub.feedGlow + 0.5);
+                playEldritchSFX('gulp');
                 sp.eaten = true;
                 capMesh.visible = false;
                 exciteWobble(0.08);
@@ -2864,6 +3246,8 @@ function updateCreatureVisual(dt, time, stage, pulse, stare) {
                 chomp = 1;
                 happy = 0.6;
                 bodyJiggle = Math.max(bodyJiggle, 0.7);
+                bub.feedGlow = Math.min(1, bub.feedGlow + 0.55);
+                playEldritchSFX('chomp');
             }
         } else {
             f.t += dt;
@@ -2922,6 +3306,7 @@ function updateCreatureVisual(dt, time, stage, pulse, stare) {
         eyes[1].delay = 0.05;
         const doubleBlink = Math.random() < 0.3;
         blinkTimer = doubleBlink ? 0.28 : 2.0 + Math.random() * 3.5;
+        playEldritchSFX('blink');
     }
     happy = Math.max(0, happy - dt);
     const speed = creatureState.vel.length();
@@ -2984,8 +3369,8 @@ const floorMat = new THREE.ShaderMaterial({
     uniforms: {
         uTime: { value: 0 },
         uFogColor: { value: scene.fog.color }, uFogDensity: { value: scene.fog.density },
-        uSandA: { value: new THREE.Color(0x2a2262) }, uSandB: { value: new THREE.Color(0x4a377c) },
-        uCaustic: { value: new THREE.Color(0xffd2ec) }
+        uSandA: { value: new THREE.Color(0x5a4a8c) }, uSandB: { value: new THREE.Color(0x9a86d4) },
+        uCaustic: { value: new THREE.Color(0xffe0f2) }
     },
     vertexShader: `
         varying vec3 vWorld; varying vec3 vN; varying float vViewZ;
@@ -3030,7 +3415,7 @@ const floorMat = new THREE.ShaderMaterial({
             // 光紋：兩層錯開，像真的水面在晃
             float c1 = caustic(vWorld.xz * 0.018, uTime * 0.55);
             float c2 = caustic(vWorld.xz * 0.027 + 0.37, uTime * 0.42 + 1.7);
-            col += uCaustic * (c1 * 0.5 + c2 * 0.32) * smoothstep(0.3, 0.9, n.y);
+            col += uCaustic * (c1 * 0.65 + c2 * 0.42) * smoothstep(0.3, 0.9, n.y);
             // 糖砂上一點一點的閃光
             float sp = step(0.985, hash(floor(vWorld.xz * 3.0))) * (0.5 + 0.5 * sin(uTime * 3.0 + hash(floor(vWorld.xz * 3.0)) * 40.0));
             col += vec3(1.0, 0.9, 0.97) * sp * 0.35;
@@ -3113,6 +3498,65 @@ for (let i = 0; i < 12; i++) {
     scene.add(r);
 }
 
+// 糖果珊瑚叢：一叢一叢往上分岔的珊瑚，枝條末端有顆會呼吸發光的珊瑚蟲
+const coralMats = [
+    makeGummyMat(0xff6fae, 0x5a0a2e, false, 1.4),
+    makeGummyMat(0x6fe0e0, 0x0a3a3a, false, 1.4),
+    makeGummyMat(0xffd25a, 0x5a3a00, false, 1.4),
+    makeGummyMat(0xb08cff, 0x2a0a5a, false, 1.4)
+];
+const coralPolyps = [];
+function buildCoralBranch(group, start, dir, len, rad, matIdx, depth) {
+    const bend = start.clone().add(new THREE.Vector3((Math.random() - 0.5) * len * 0.5, len * 0.55, (Math.random() - 0.5) * len * 0.5));
+    const end = start.clone().add(dir.clone().multiplyScalar(len));
+    const curve = new THREE.CatmullRomCurve3([start, bend, end]);
+    const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, rad, 8, false), coralMats[matIdx]);
+    tube.renderOrder = 1;
+    group.add(tube);
+    if (depth > 0 && len > 1.2) {
+        const forks = 2 + Math.floor(Math.random() * 2);
+        for (let f = 0; f < forks; f++) {
+            const nd = dir.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.2, 0.35 + Math.random() * 0.5, (Math.random() - 0.5) * 1.2)).normalize();
+            buildCoralBranch(group, end, nd, len * (0.55 + Math.random() * 0.15), rad * 0.6, matIdx, depth - 1);
+        }
+    } else {
+        const polyp = new THREE.Sprite(new THREE.SpriteMaterial({
+            map: haloTex, color: coralMats[matIdx].uniforms.uCol.value.getHex(), transparent: true, opacity: 0.5,
+            blending: THREE.AdditiveBlending, depthWrite: false
+        }));
+        polyp.scale.setScalar(0.9 + Math.random() * 0.6);
+        polyp.position.copy(end);
+        group.add(polyp);
+        coralPolyps.push({ sprite: polyp, phase: Math.random() * 6.28 });
+    }
+}
+for (let i = 0; i < 9; i++) {
+    const a = Math.random() * Math.PI * 2, d = 20 + Math.random() * 85;
+    const group = new THREE.Group();
+    group.position.set(Math.cos(a) * d, SEAFLOOR_Y, Math.sin(a) * d * 0.7 - 15);
+    const scaleG = 1.4 + Math.random() * 2.2;
+    group.scale.setScalar(scaleG);
+    group.rotation.y = Math.random() * Math.PI * 2;
+    scene.add(group);
+    buildCoralBranch(group, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0), 2.2 + Math.random() * 1.2, 0.26, i % coralMats.length, 2);
+}
+
+// 遠方的同類：幾隻一樣物種的剪影在很遠的地方慢慢漂，暗示這片海其實住著一整群
+const distantKin = [];
+for (let i = 0; i < 7; i++) {
+    const a = Math.random() * Math.PI * 2, d = 95 + Math.random() * 130;
+    const s = 2.2 + Math.random() * 2.6;
+    const body = new THREE.Sprite(new THREE.SpriteMaterial({ map: softTex, color: 0x8a6ec8, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false }));
+    body.scale.set(s * 0.8, s * 1.15, 1);
+    const spark = new THREE.Sprite(new THREE.SpriteMaterial({ map: haloTex, color: 0xffd27a, transparent: true, opacity: 0.3, blending: THREE.AdditiveBlending, depthWrite: false }));
+    spark.scale.setScalar(s * 0.3);
+    const y = SEAFLOOR_Y + 10 + Math.random() * 55;
+    body.position.set(Math.cos(a) * d, y, Math.sin(a) * d * 0.7 - 10);
+    spark.position.copy(body.position);
+    scene.add(body, spark);
+    distantKin.push({ body, spark, phase: Math.random() * 6.28, sway: 2 + Math.random() * 3, baseX: body.position.x, baseZ: body.position.z, baseY: y });
+}
+
 // 泡泡泉：海床幾個地方會一串一串冒出彩虹小泡泡
 const VENTS = [[-34, -18], [26, -26], [-12, 12], [44, 6], [6, -44]];
 const ventBubbles = [];
@@ -3142,7 +3586,7 @@ for (let i = 0; i < 4; i++) {
     const m = new THREE.Mesh(
         new THREE.CylinderGeometry(3 + i * 1.2, 14 + i * 4, 140, 24, 1, true),
         new THREE.ShaderMaterial({
-            uniforms: { uMap: { value: shaftTex }, uOpacity: { value: 0.08 }, uColor: { value: new THREE.Color(0xffc8e6) } },
+            uniforms: { uMap: { value: shaftTex }, uOpacity: { value: 0.12 }, uColor: { value: new THREE.Color(0xffd8ec) } },
             vertexShader: `varying vec2 vUv; varying float vFacing;
                 void main() { vUv = uv; vec4 mv = modelViewMatrix * vec4(position, 1.0);
                 vFacing = abs(dot(normalize(normalMatrix * normal), normalize(-mv.xyz)));
@@ -3360,6 +3804,7 @@ function triggerHeavyInjury3D() {
 
 function start3DCystRewind(reasonText) {
     if (creatureState.stage === 'CYST' || creatureState.stage === 'DEAD') return;
+    playEldritchSFX('cyst');
     creatureState.stage = 'CYST';
     creatureState.cystProgress = 0;
     creatureState.vel.set(0, -0.35, 0);
@@ -3370,7 +3815,7 @@ function start3DCystRewind(reasonText) {
 }
 
 function hatchInto3DPolyp() {
-    playEldritchSFX('eat');
+    playEldritchSFX('hatch');
     creatureState.stage = 'POLYP';
     creatureState.polypTimer = 0;
     creatureState.pos.y = SEAFLOOR_Y + 3.5;
@@ -3421,6 +3866,7 @@ const predatorMats = {
 predatorMats.fish.side = THREE.DoubleSide;
 
 function spawn3DPredator(type) {
+    playEldritchSFX('alert');
     if (type === 'LEVIATHAN') {
         const g = new THREE.Group();
         const skin = predatorMats.fish;
@@ -3647,6 +4093,21 @@ function update3DSimulation(dt, now) {
         creatureState.polypTimer += dt / 5.5;   // 放慢，看得到「先吹泡泡 → 長身體 → 冒眼睛 → 長腳丫」
         if (creatureState.polypTimer >= 1.0) releaseReborn3DMedusa();
     }
+    // 備用心臟：固著期一開始只是隱約的一小點，越接近吹出新的自己跳得越快、越亮
+    if (creatureState.stage === 'POLYP') {
+        const wake = Math.min(1, creatureState.polypTimer / 0.9);
+        const beat2 = 1 + Math.pow(Math.max(0, Math.sin(time * (1.2 + wake * 5.5))), 1.6) * 0.3 * wake;
+        heart2.scale.setScalar(0.34 * wake * beat2);
+        heart2Uniforms.uBeat.value = wake * Math.pow(Math.max(0, Math.sin(time * (1.2 + wake * 5.5))), 1.6);
+        heart2Uniforms.uCol.value.lerpColors(new THREE.Color(0x8893c9), new THREE.Color(MORPH_THEMES[currentMorphIndex].heart), wake);
+        heart2Uniforms.uGlow.value.lerpColors(new THREE.Color(0xd7dcff), new THREE.Color(MORPH_THEMES[currentMorphIndex].heartGlow), wake);
+        heart2Halo.scale.setScalar(1.6 * wake);
+        heart2Halo.material.opacity = 0.2 + wake * 0.35;
+        heart2Halo.material.color.lerpColors(new THREE.Color(0xd7dcff), new THREE.Color(MORPH_THEMES[currentMorphIndex].heartGlow), wake);
+    } else {
+        heart2.scale.setScalar(0.001);
+        heart2Halo.material.opacity = 0;
+    }
 
     creatureGroup.position.copy(creatureState.pos);
     creatureCoreLight.position.copy(creatureState.pos).add(_v.set(0, 6 * scale, 4 * scale));
@@ -3760,8 +4221,20 @@ function update3DSimulation(dt, now) {
     }
     snowGeo.attributes.position.needsUpdate = true;
     snowGeo.attributes.color.needsUpdate = true;
-    for (const s of shafts) s.mesh.material.uniforms.uOpacity.value = 0.08 + Math.sin(time * 0.4 + s.phase) * 0.025;
+    for (const s of shafts) s.mesh.material.uniforms.uOpacity.value = 0.12 + Math.sin(time * 0.4 + s.phase) * 0.03;
     floorMat.uniforms.uTime.value = time;
+    // 珊瑚蟲呼吸發光
+    for (const p of coralPolyps) {
+        p.sprite.material.opacity = 0.35 + 0.28 * Math.sin(time * 1.4 + p.phase);
+    }
+    // 遠方同類：慢慢漂浮、搖擺，心臟微微閃爍
+    for (const k of distantKin) {
+        k.body.position.x = k.baseX + Math.sin(time * 0.08 + k.phase) * k.sway;
+        k.body.position.y = k.baseY + Math.sin(time * 0.1 + k.phase * 1.3) * 3.0;
+        k.body.position.z = k.baseZ + Math.cos(time * 0.08 + k.phase) * k.sway;
+        k.spark.position.copy(k.body.position);
+        k.spark.material.opacity = 0.18 + 0.18 * Math.max(0, Math.sin(time * 1.6 + k.phase));
+    }
     // 軟糖海草擺動
     for (const w of worms) {
         w.base.rotation.z = Math.sin(time * 0.7 + w.phase) * w.amp;
@@ -3888,7 +4361,7 @@ const morphOptions = {};
 MORPH_THEMES.forEach((t, i) => { morphOptions[t.name] = i; });
 fView.addInput(ui, 'morph', { label: '型態 Morph', options: morphOptions }).on('change', (ev) => {
     initAudio();
-    playEldritchSFX('dash');
+    playEldritchSFX('twinkle');
     currentMorphIndex = ev.value;
     applyMorphTheme(currentMorphIndex);
     spawn3DBurst(creatureState.pos, MORPH_THEMES[currentMorphIndex].burst, 20, 0.6);
@@ -3898,7 +4371,7 @@ fView.addInput(ui, 'glow', { label: '光暈 Bloom', min: 0, max: 1.6, step: 0.05
 fView.addInput(ui, 'sound', { label: '音效 Sound' }).on('change', (ev) => {
     initAudio();
     soundEnabled = ev.value;
-    if (soundEnabled) playEldritchSFX('dash');
+    if (soundEnabled) playEldritchSFX('ding');
 });
 const camBtn = fView.addButton({ title: '鏡頭回到牠身上', label: 'Camera' });
 camBtn.on('click', () => {
@@ -4056,6 +4529,7 @@ window.addEventListener('resize', () => {
     camera.updateProjectionMatrix();
     renderer.setSize(width, height);
     composer.setSize(width, height);
+    gradeUniforms.uRes.value.set(width, height);
     resizeGummy();
 });
 
@@ -4071,6 +4545,6 @@ function animate(now) {
 }
 requestAnimationFrame(animate);
 
-    </script>
+</script>
 </body>
 </html>
