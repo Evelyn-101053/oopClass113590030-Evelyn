@@ -271,11 +271,14 @@ const gradePass = new THREE.ShaderPass({
 });
 composer.addPass(gradePass);
 
-// 光源 Lighting：上方微弱天光 + 生物本身的微光
+// 光源 Lighting：三點式——上方主光（key）+ 背後冷色輪廓光（rim，讓邊緣跟背景分開、更有立體感）+ 生物本身的微光
 scene.add(new THREE.HemisphereLight(0xffc6e0, 0x2a2060, 0.6));
 const topLight = new THREE.DirectionalLight(0xffe0ef, 0.6);
 topLight.position.set(15, 90, 25);
 scene.add(topLight);
+const rimLight = new THREE.DirectionalLight(0x9fc8ff, 0.42);
+rimLight.position.set(-22, 18, -40);
+scene.add(rimLight);
 const creatureCoreLight = new THREE.PointLight(0xc4303f, 1.4, 38, 2);
 scene.add(creatureCoreLight);
 
@@ -664,7 +667,7 @@ const bubbleMat = new THREE.ShaderMaterial({
             win = max(win - max(bar, bar2) * 0.85, 0.0) * (gl_FrontFacing ? 1.0 : 0.35);
             float dotB = pow(max(dot(r, normalize(vec3(0.55, -0.45, 0.7))), 0.0), 220.0);
             float horizon = (1.0 - smoothstep(0.0, 0.08, abs(r.y + 0.05))) * 0.12;
-            col += vec3(1.0) * (win * 0.7 + dotB * 0.9) + film * horizon * 0.6;
+            col += vec3(1.0) * (win * 0.38 + dotB * 0.42) + film * horizon * 0.6;
 
             // 結晶化（囊胞）：霧面白、冰晶紋
             float crystal = smoothstep(0.55, 0.75, vnoise(vDir * 14.0)) * 0.6 + 0.4 * fbm(vDir * 6.0);
@@ -679,8 +682,10 @@ const bubbleMat = new THREE.ShaderMaterial({
             col = mix(col, col * vec3(1.5, 0.45, 0.5) + vec3(0.18, 0.0, 0.02) * fres, uAlert);
 
             // 吃到軟糖：整顆泡泡從裡面透出暖色的光，邊緣更亮，像吞下一口發光糖水
-            col += uFeedGlowColor * uFeedGlow * (0.22 + fres * 1.1 + 0.3 * (1.0 - fres));
+            col += uFeedGlowColor * uFeedGlow * (0.035 + fres * 0.15 + 0.05 * (1.0 - fres));
 
+            // 柔性限幅：避免任何疊加效果把整顆泡泡推到死白，高光仍保留但不會爆掉
+            col = col / (1.0 + max(0.0, length(col) - 0.95) * 0.9);
             gl_FragColor = vec4(col, 1.0);
         }`,
     transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending
@@ -2285,6 +2290,15 @@ const floor = new THREE.Mesh(floorGeo, floorMat);
 floor.position.y = SEAFLOOR_Y;
 scene.add(floor);
 
+// 生物的接地軟影：貼在海床上的一塊柔和暗影，讓泡靈飄在空中時也有「這裡是地面」的立體感
+const shadowTex = radialSpriteTexture('rgba(5,0,20,.55)', 'rgba(5,0,20,0)');
+const groundShadowMat = new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, opacity: 0.5 });
+const groundShadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), groundShadowMat);
+groundShadow.rotation.x = -Math.PI / 2;
+groundShadow.position.y = SEAFLOOR_Y + 0.08;
+groundShadow.renderOrder = -5;
+scene.add(groundShadow);
+
 // 海床岩塊 Rocks
 // 海床上的大顆軟糖石（顏色比較深、比較厚）
 const rockMats = [
@@ -2972,6 +2986,19 @@ function update3DSimulation(dt, now) {
     creatureCoreLight.intensity = 0.7 + creatureState.pulse * 0.4;
     polypGroup.position.copy(creatureState.pos);
     polypGroup.rotation.z = Math.sin(time * 1.6) * 0.06;
+
+    // 接地軟影：跟著泡靈的 x/z，離海床越遠影子越小越淡，越近越清楚——補足空間的立體感
+    if (creatureState.stage === 'DEAD') {
+        groundShadowMat.opacity = 0;
+    } else {
+        groundShadow.position.x = creatureState.pos.x;
+        groundShadow.position.z = creatureState.pos.z;
+        const h = Math.max(0, creatureState.pos.y - SEAFLOOR_Y);
+        const near = 1 - THREE.MathUtils.clamp(h / 55, 0, 1);
+        const r = (bub.R * scale) * (1.3 + 0.9 * (1 - near));
+        groundShadow.scale.set(r, r, 1);
+        groundShadowMat.opacity = 0.14 + near * 0.4;
+    }
 
     creatureGroup.updateMatrixWorld(true);
     _gaze.lerpVectors(camera.position, mouseWorldTarget, 0.3);

@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8" />
+    <title>M4 族群 —— 輪迴水靈的群落</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <style>
+        html, body { margin: 0; height: 100%; background: #15123a; overflow: hidden; font-family: -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif; }
+        canvas { display: block; }
+        #hud {
+            position: fixed; top: 16px; left: 16px; z-index: 10;
+            background: rgba(30, 20, 60, .55); backdrop-filter: blur(10px);
+            border: 1px solid rgba(255,255,255,.15); border-radius: 16px;
+            padding: 14px 18px; color: #f3e9ff; max-width: 300px;
+            box-shadow: 0 12px 30px rgba(0,0,0,.4);
+        }
+        #hud h1 { font-size: 16px; margin: 0 0 4px; }
+        #hud p { font-size: 12.5px; margin: 4px 0; opacity: .85; line-height: 1.5; }
+        #hud .stat { font-size: 13px; margin-top: 8px; }
+        #hud .stat b { color: #ffd1ec; }
+        #hud button {
+            margin-top: 10px; margin-right: 6px; padding: 7px 12px; border: none; border-radius: 10px;
+            background: linear-gradient(135deg, #ff9fd1, #c9a8ff); color: #241a33; font-weight: 600;
+            cursor: pointer; font-size: 12.5px;
+        }
+        #hud.is-collapsed .body { display: none; }
+        #toggleHud { position: absolute; top: 10px; right: 10px; background: none !important; color: #f3e9ff !important; font-size: 16px !important; padding: 0 6px !important; }
+    </style>
+</head>
+<body>
+    <canvas id="c"></canvas>
+    <div id="hud">
+        <button id="toggleHud" title="收合">—</button>
+        <div class="body">
+            <h1>輪迴水靈群落 Colony of Turritopsis sp. Ω</h1>
+            <p>同一個物種的一整群：靠近的個體會互相靠攏、同步擺動方向；
+            靠得夠近的兩隻，小心臟的心跳頻率會慢慢對齊——因為牠們本來就是同一個靈魂的不同世。
+            召喚天敵後，恐慌會像漣漪一樣在群體裡擴散，大家一起逃。</p>
+            <div class="stat">個體數 Count：<b id="count">0</b>　群體狀態：<b id="fearState">平靜 Calm</b></div>
+            <button id="btnPredator">召喚天敵 Summon predator</button>
+            <button id="btnAdd">加入一隻 Add one</button>
+        </div>
+    </div>
+    <script src="sketch.js"></script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8" />
+    <title>M5 棲地 —— 輪迴水靈的棲地與訪客互動</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <script src="https://unpkg.com/ml5@1/dist/ml5.js"></script>
+    <style>
+        html, body { margin: 0; height: 100%; background: #171340; overflow: hidden; font-family: -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif; }
+        canvas { display: block; }
+        #hud {
+            position: fixed; top: 16px; left: 16px; z-index: 10;
+            background: rgba(30, 20, 60, .55); backdrop-filter: blur(10px);
+            border: 1px solid rgba(255,255,255,.15); border-radius: 16px;
+            padding: 14px 18px; color: #f3e9ff; max-width: 320px;
+            box-shadow: 0 12px 30px rgba(0,0,0,.4);
+        }
+        #hud h1 { font-size: 16px; margin: 0 0 4px; }
+        #hud p { font-size: 12.5px; margin: 4px 0; opacity: .85; line-height: 1.5; }
+        #hud .stat { font-size: 13px; margin-top: 8px; }
+        #hud .stat b { color: #ffd1ec; }
+        #hud button {
+            margin-top: 10px; padding: 7px 12px; border: none; border-radius: 10px;
+            background: linear-gradient(135deg, #ff9fd1, #c9a8ff); color: #241a33; font-weight: 600;
+            cursor: pointer; font-size: 12.5px;
+        }
+        #camPreviewWrap { position: fixed; bottom: 16px; left: 16px; z-index: 10; border-radius: 12px; overflow: hidden; opacity: .9; box-shadow: 0 8px 20px rgba(0,0,0,.4); }
+        #camPreviewWrap video { display: block; width: 160px; height: 120px; object-fit: cover; transform: scaleX(-1); }
+    </style>
+</head>
+<body>
+    <canvas id="c"></canvas>
+    <div id="hud">
+        <h1>輪迴水靈棲地 Habitat of Turritopsis sp. Ω</h1>
+        <p id="visitorStatus">按「啟用鏡頭」讓水靈偵測你有沒有站在鏡頭前；不給鏡頭權限也沒關係，移動滑鼠一樣能讓牠們好奇地游過來。</p>
+        <div class="stat">輸入來源：<b id="visitorMode">尚未啟用</b>　狀態：<b id="presenceState">目前沒有人 No visitor</b></div>
+        <button id="btnCamera">啟用鏡頭 Enable camera</button>
+    </div>
+    <div id="camPreviewWrap"></div>
+    <script src="sketch.js"></script>
+</body>
+</html>
