@@ -20,6 +20,31 @@ const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)
 let audioCtx = null;
 let soundEnabled = false;
 let masterGain = null;
+let reverbSend = null;   // 所有聲音都會送一些進這裡，營造空靈、有殘響的空間感
+
+// 簡易演算法殘響：四條不同長度的回授延遲線疊在一起，高頻會隨時間自然衰減，
+// 聽起來像在一個很大、很安靜、有點夢幻的空間裡發出聲音——這就是「空靈感」的來源
+function createEtherealReverb(ctx) {
+    const input = ctx.createGain();
+    const output = ctx.createGain();
+    output.gain.value = 1;
+    const times = [0.041, 0.053, 0.067, 0.079, 0.097];
+    times.forEach((t) => {
+        const delay = ctx.createDelay(2.0);
+        delay.delayTime.value = t;
+        const fb = ctx.createGain();
+        fb.gain.value = 0.72;
+        const damp = ctx.createBiquadFilter();
+        damp.type = 'lowpass';
+        damp.frequency.value = 2600;
+        input.connect(delay);
+        delay.connect(damp);
+        damp.connect(fb);
+        fb.connect(delay);
+        damp.connect(output);
+    });
+    return { input, output };
+}
 
 function initAudio() {
     if (!audioCtx) {
@@ -29,13 +54,19 @@ function initAudio() {
         masterGain = audioCtx.createGain();
         masterGain.gain.value = 0.9;
         masterGain.connect(audioCtx.destination);
+
+        reverbSend = audioCtx.createGain();
+        reverbSend.gain.value = 0.6;
+        const verb = createEtherealReverb(audioCtx);
+        reverbSend.connect(verb.input);
+        verb.output.connect(masterGain);
     }
     if (audioCtx.state === 'suspended') audioCtx.resume();
 }
 
 // 單一「嘟—」音：三角波/正弦波為主，圓潤不刺耳，可選滑音與顫音（可愛的 wobble）
 function toneAt(t0, freq, dur, opts = {}) {
-    const { type = 'sine', vol = 0.16, slideTo = null, vibrato = 0, vibratoRate = 11, attack = 0.012 } = opts;
+    const { type = 'sine', vol = 0.16, slideTo = null, vibrato = 0, vibratoRate = 11, attack = 0.012, verbSend = 0.5, shimmer = false } = opts;
     const now = audioCtx.currentTime + t0;
     const osc = audioCtx.createOscillator();
     const gain = audioCtx.createGain();
@@ -55,11 +86,35 @@ function toneAt(t0, freq, dur, opts = {}) {
     gain.gain.exponentialRampToValueAtTime(Math.max(0.0005, vol), now + attack);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
     osc.connect(gain); gain.connect(masterGain);
+    if (reverbSend) gain.connect(reverbSend, 0);
+    const verbTap = audioCtx.createGain();
+    verbTap.gain.value = verbSend;
+    gain.connect(verbTap);
+    if (reverbSend) verbTap.connect(reverbSend);
     osc.start(now); osc.stop(now + dur + 0.05);
+
+    // 空靈泛音：高一個八度＋純五度的兩顆極輕、慢慢浮現又散開的正弦音，疊在主音上方，
+    // 像鐘聲或頌缽那種會「飄」在空氣裡的尾音，是「有靈性」的聽感來源
+    if (shimmer && masterGain) {
+        [2.0, 2.998].forEach((mul, i) => {
+            const sOsc = audioCtx.createOscillator();
+            const sGain = audioCtx.createGain();
+            sOsc.type = 'sine';
+            sOsc.frequency.setValueAtTime(freq * mul, now);
+            const sdur = dur * (2.4 + i * 0.6);
+            sGain.gain.setValueAtTime(0.0001, now);
+            sGain.gain.exponentialRampToValueAtTime(Math.max(0.0005, vol * (0.1 - i * 0.03)), now + sdur * 0.4);
+            sGain.gain.exponentialRampToValueAtTime(0.0001, now + sdur);
+            sOsc.connect(sGain);
+            if (reverbSend) sGain.connect(reverbSend);
+            sGain.connect(masterGain);
+            sOsc.start(now); sOsc.stop(now + sdur + 0.05);
+        });
+    }
 }
 
 // 一聲「啵」：濾波白噪音短爆，像泡泡破掉或黏住的聲音
-function popAt(t0, freq, dur, vol = 0.22) {
+function popAt(t0, freq, dur, vol = 0.22, verbSend = 0.35) {
     const now = audioCtx.currentTime + t0;
     const bufSize = Math.ceil(audioCtx.sampleRate * dur);
     const buf = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
@@ -75,6 +130,11 @@ function popAt(t0, freq, dur, vol = 0.22) {
     gain.gain.setValueAtTime(vol, now);
     gain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
     src.connect(bp); bp.connect(gain); gain.connect(masterGain);
+    if (reverbSend) {
+        const verbTap = audioCtx.createGain();
+        verbTap.gain.value = verbSend;
+        gain.connect(verbTap); verbTap.connect(reverbSend);
+    }
     src.start(now);
 }
 
@@ -85,7 +145,7 @@ const NOTE = { C4: 261.6, D4: 293.7, E4: 329.6, G4: 392.0, A4: 440.0, C5: 523.3,
 // 經過一個會掃過頻率的帶通濾波器（類似母音共鳴腔），外加一層氣音雜訊——
 // 聽起來才像活的小動物在「叫」，而不是電子鈴聲
 function creatureVoice(t0, freq0, freq1, dur, opts = {}) {
-    const { type = 'sawtooth', vol = 0.15, breath = 0.18, filterFreq = 1200, filterQ = 2.2, vibrato = null } = opts;
+    const { type = 'sawtooth', vol = 0.15, breath = 0.18, filterFreq = 1200, filterQ = 2.2, vibrato = null, verbSend = 0.4, shimmer = false } = opts;
     const now = audioCtx.currentTime + t0;
     const jitter = 0.985 + Math.random() * 0.03;   // 每次叫聲音高都有一點點不一樣，不會太機械
     const f0 = freq0 * jitter, f1 = freq1 * jitter;
@@ -101,6 +161,11 @@ function creatureVoice(t0, freq0, freq1, dur, opts = {}) {
     gain.gain.exponentialRampToValueAtTime(vol, now + Math.min(0.02, dur * 0.2));
     gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
     filt.connect(gain); gain.connect(masterGain);
+    if (reverbSend) {
+        const verbTap = audioCtx.createGain();
+        verbTap.gain.value = verbSend;
+        gain.connect(verbTap); verbTap.connect(reverbSend);
+    }
 
     [1, 1.012].forEach((detune) => {
         const osc = audioCtx.createOscillator();
@@ -131,53 +196,90 @@ function creatureVoice(t0, freq0, freq1, dur, opts = {}) {
         ng.gain.setValueAtTime(breath * vol, now);
         ng.gain.exponentialRampToValueAtTime(0.0005, now + dur);
         src.connect(bp); bp.connect(ng); ng.connect(masterGain);
+        if (reverbSend) {
+            const verbTap = audioCtx.createGain();
+            verbTap.gain.value = verbSend * 0.6;
+            ng.connect(verbTap); verbTap.connect(reverbSend);
+        }
         src.start(now);
+    }
+
+    // 空靈泛音尾巴：叫聲結束後，留一道比主音高八度的極輕正弦慢慢散開進殘響裡，
+    // 讓每一聲都像帶著一點回音繚繞的靈性，而不是乾乾的電子聲
+    if (shimmer) {
+        const sOsc = audioCtx.createOscillator();
+        const sGain = audioCtx.createGain();
+        sOsc.type = 'sine';
+        const sf0 = freq0 * 2, sf1 = freq1 * 2;
+        sOsc.frequency.setValueAtTime(sf0, now);
+        sOsc.frequency.exponentialRampToValueAtTime(Math.max(20, sf1), now + dur * 0.82);
+        const sdur = dur * 2.6;
+        sGain.gain.setValueAtTime(0.0001, now);
+        sGain.gain.exponentialRampToValueAtTime(Math.max(0.0005, vol * 0.12), now + Math.min(0.05, dur * 0.3));
+        sGain.gain.exponentialRampToValueAtTime(0.0001, now + sdur);
+        sOsc.connect(sGain);
+        sGain.connect(masterGain);
+        if (reverbSend) sGain.connect(reverbSend);
+        sOsc.start(now); sOsc.stop(now + sdur + 0.05);
+    }
+}
+
+// 吃東西專用：一串「波、波波、波波波」的小泡泡聲，音高隨機跳動、間距不規則，
+// 讓進食聽起來像一連串冒泡，而不是單一的咬合音
+function bubbleBurst(t0, count = 3, baseFreq = 500, vol = 0.14) {
+    let t = t0;
+    for (let i = 0; i < count; i++) {
+        const f = baseFreq * (0.7 + Math.random() * 0.9);
+        const d = 0.05 + Math.random() * 0.05;
+        popAt(t, f, d, vol * (0.85 + Math.random() * 0.3), 0.55);
+        t += d * 0.6 + Math.random() * 0.04;
     }
 }
 
 const SFX = {
-    // 游動突進：短促上揚的「唧！」一聲，像小動物蹬了一下
-    dash:    () => { creatureVoice(0, 240, 420, 0.14, { type: 'sawtooth', vol: 0.13, breath: 0.16, filterFreq: 1500 }); },
-    // 吐出泡泡環：先「啵」一下泡泡，再混一口短促的吐氣
-    spit:    () => { popAt(0, 900, 0.1, 0.15); creatureVoice(0, 360, 520, 0.1, { type: 'triangle', vol: 0.1, breath: 0.3, filterFreq: 1800 }); },
-    // 泡泡環收攏包住軟糖：黏黏的「啵啾」
-    wrap:    () => { popAt(0, 650, 0.1, 0.2); toneAt(0.03, 700, 0.1, { type: 'sine', vol: 0.1, slideTo: 980 }); },
-    // 拉回來融進大泡泡：喉嚨裡咕嚕吞下去的聲音
-    gulp:    () => { creatureVoice(0, 320, 200, 0.14, { type: 'sawtooth', vol: 0.14, breath: 0.3, filterFreq: 700, filterQ: 1.6, vibrato: { rate: 20, depth: 60 } }); creatureVoice(0.11, 230, 150, 0.12, { type: 'sawtooth', vol: 0.11, breath: 0.25, filterFreq: 550 }); },
-    // 張嘴咬一口：兩下軟軟帶氣音的「嗯咂、嗯咂」
-    chomp:   () => { creatureVoice(0, 220, 160, 0.07, { type: 'square', vol: 0.13, breath: 0.4, filterFreq: 900 }); creatureVoice(0.09, 190, 140, 0.08, { type: 'square', vol: 0.12, breath: 0.38, filterFreq: 800 }); },
-    // 消化完、吹氣讓泡泡變大：一口氣吹脹的「呼嗚～」
-    puff:    () => { creatureVoice(0, 150, 330, 0.34, { type: 'sawtooth', vol: 0.14, breath: 0.35, filterFreq: 650, filterQ: 1.8, vibrato: { rate: 7, depth: 20 } }); },
-    // 長出身體／脖子／眼睛／腳丫：四個音階逐漸升高的清亮鈴聲（成長提示音，不是叫聲）
-    grow_body: () => { toneAt(0, NOTE.C5, 0.22, { type: 'sine', vol: 0.13, vibrato: 6 }); },
-    grow_neck: () => { toneAt(0, NOTE.D5, 0.22, { type: 'sine', vol: 0.13, vibrato: 6 }); },
-    grow_eyes: () => { toneAt(0, NOTE.E5, 0.22, { type: 'sine', vol: 0.13, vibrato: 6 }); },
-    grow_feet: () => { toneAt(0, NOTE.G5, 0.26, { type: 'sine', vol: 0.14, vibrato: 6 }); },
-    // 眨眼：極短極輕的「噠」
-    blink:   () => { popAt(0, 1400, 0.03, 0.05); },
-    // 時之心撞到泡膜：輕輕一下的「叮」
-    heartbounce: () => { toneAt(0, 760, 0.07, { type: 'sine', vol: 0.06 }); },
-    // 吃到軟糖（舊呼叫點沿用）：開心的短促一聲「啾！」
-    eat:     () => { creatureVoice(0, 480, 680, 0.1, { type: 'triangle', vol: 0.12, breath: 0.15, filterFreq: 2000 }); },
-    // 受傷：軟軟的「嗚～」下滑帶氣音，難過但不恐怖
-    injure:  () => { creatureVoice(0, 340, 170, 0.32, { type: 'sawtooth', vol: 0.14, breath: 0.28, filterFreq: 1000, filterQ: 1.7, vibrato: { rate: 6, depth: 25 } }); },
-    // 結繭倒帶：一串下降的水晶音，像慢慢睡著
-    cyst:    () => { [NOTE.A5, NOTE.E5, NOTE.C5, NOTE.G4].forEach((f, i) => toneAt(i * 0.1, f, 0.22, { type: 'sine', vol: 0.11, vibrato: 8 })); },
-    // 水螅固著、孵化：悶悶的、從海床冒出來的輕「噗」加一聲矇住的小叫
-    hatch:   () => { popAt(0, 260, 0.14, 0.18); creatureVoice(0.05, 160, 260, 0.22, { type: 'triangle', vol: 0.1, breath: 0.3, filterFreq: 500, filterQ: 1.5 }); },
-    // 重生：開心的上升小琶音，尾巴再加一聲清亮的「啾！」
-    rebirth: () => { [NOTE.C5, NOTE.E5, NOTE.G5, NOTE.C6].forEach((f, i) => toneAt(i * 0.08, f, 0.22, { type: 'triangle', vol: 0.13, vibrato: 10 })); creatureVoice(0.32, 520, 720, 0.14, { type: 'triangle', vol: 0.11, breath: 0.12, filterFreq: 2000 }); },
-    // 死亡／被吃掉：先是一聲驚恐的尖叫（音高陡降、氣音＋顫音加重），再接三個下降音，難過但溫柔地收尾
+    // 游動突進：輕盈上揚的一聲，像風鈴被風吹過，不再是蹬地的唧聲
+    dash:    () => { creatureVoice(0, 280, 440, 0.18, { type: 'triangle', vol: 0.11, breath: 0.22, filterFreq: 1700, verbSend: 0.55, shimmer: true }); },
+    // 吐出泡泡環：一下清透的「啵」，混著像嘆息一樣的吐氣
+    spit:    () => { popAt(0, 1300, 0.12, 0.13, 0.5); creatureVoice(0, 400, 540, 0.13, { type: 'triangle', vol: 0.08, breath: 0.32, filterFreq: 2000, verbSend: 0.6 }); },
+    // 泡泡環收攏包住軟糖：輕輕一下的「鈴啾」
+    wrap:    () => { popAt(0, 900, 0.12, 0.16, 0.5); toneAt(0.03, 740, 0.16, { type: 'sine', vol: 0.09, slideTo: 1040, verbSend: 0.55 }); },
+    // 拉回來融進大泡泡：悠悠的、像水流過的聲音，不再是喉嚨咕嚕聲
+    gulp:    () => { creatureVoice(0, 340, 220, 0.2, { type: 'triangle', vol: 0.1, breath: 0.34, filterFreq: 900, filterQ: 1.4, vibrato: { rate: 10, depth: 40 }, verbSend: 0.55 }); creatureVoice(0.14, 250, 170, 0.16, { type: 'triangle', vol: 0.08, breath: 0.3, filterFreq: 700, verbSend: 0.5 }); bubbleBurst(0.26, 3, 420, 0.12); },
+    // 張嘴咬一口：兩下柔軟的氣音，像呼吸而不是啃咬，咬完接一串「波波波」小泡泡聲
+    chomp:   () => { creatureVoice(0, 240, 180, 0.09, { type: 'triangle', vol: 0.09, breath: 0.42, filterFreq: 1100, verbSend: 0.45 }); creatureVoice(0.11, 210, 160, 0.1, { type: 'triangle', vol: 0.08, breath: 0.4, filterFreq: 1000, verbSend: 0.45 }); bubbleBurst(0.2, 3, 560, 0.13); },
+    // 消化完、吹氣讓泡泡變大：一口悠長的氣音「呼～」，尾音飄進殘響裡
+    puff:    () => { creatureVoice(0, 160, 340, 0.44, { type: 'triangle', vol: 0.1, breath: 0.4, filterFreq: 700, filterQ: 1.6, vibrato: { rate: 5, depth: 16 }, verbSend: 0.65, shimmer: true }); },
+    // 長出身體／脖子／眼睛／腳丫：四個音階逐漸升高的清亮鈴聲，加一層八度泛音，像頌缽的尾音
+    grow_body: () => { toneAt(0, NOTE.C5, 0.3, { type: 'sine', vol: 0.11, vibrato: 5, verbSend: 0.7, shimmer: true }); },
+    grow_neck: () => { toneAt(0, NOTE.D5, 0.3, { type: 'sine', vol: 0.11, vibrato: 5, verbSend: 0.7, shimmer: true }); },
+    grow_eyes: () => { toneAt(0, NOTE.E5, 0.3, { type: 'sine', vol: 0.11, vibrato: 5, verbSend: 0.7, shimmer: true }); },
+    grow_feet: () => { toneAt(0, NOTE.G5, 0.34, { type: 'sine', vol: 0.12, vibrato: 5, verbSend: 0.7, shimmer: true }); },
+    // 眨眼：極短極輕的一聲「噠」，帶一點點殘響尾巴
+    blink:   () => { popAt(0, 1800, 0.035, 0.045, 0.4); },
+    // 時之心撞到泡膜：輕輕一下清亮的「叮」，像小水晶互碰
+    heartbounce: () => { toneAt(0, 880, 0.12, { type: 'sine', vol: 0.05, verbSend: 0.65, shimmer: true }); },
+    // 吃到軟糖（舊呼叫點沿用）：輕快的一聲「啾」，後面接一小串「波波波」泡泡聲
+    eat:     () => { creatureVoice(0, 500, 700, 0.12, { type: 'triangle', vol: 0.1, breath: 0.2, filterFreq: 2100, verbSend: 0.55, shimmer: true }); bubbleBurst(0.13, 3, 650, 0.12); },
+    // 受傷：悠長下滑的氣音，難過但輕柔，不帶粗糙的鋸齒音
+    injure:  () => { creatureVoice(0, 340, 180, 0.4, { type: 'triangle', vol: 0.11, breath: 0.34, filterFreq: 950, filterQ: 1.5, vibrato: { rate: 5, depth: 20 }, verbSend: 0.6 }); },
+    // 結繭倒帶：一串下降的水晶音，每顆都拖著泛音尾巴，像慢慢睡著、慢慢飄遠
+    cyst:    () => { [NOTE.A5, NOTE.E5, NOTE.C5, NOTE.G4].forEach((f, i) => toneAt(i * 0.12, f, 0.3, { type: 'sine', vol: 0.1, vibrato: 7, verbSend: 0.75, shimmer: true })); },
+    // 水螅固著、孵化：悶悶的輕「噗」加一聲矇住的氣音，尾巴有一點點回音
+    hatch:   () => { popAt(0, 280, 0.16, 0.16, 0.5); creatureVoice(0.06, 170, 270, 0.28, { type: 'triangle', vol: 0.09, breath: 0.34, filterFreq: 550, filterQ: 1.4, verbSend: 0.6, shimmer: true }); },
+    // 重生：上升的小琶音＋泛音，每一顆都像鐘聲一樣帶著光暈散開
+    rebirth: () => { [NOTE.C5, NOTE.E5, NOTE.G5, NOTE.C6].forEach((f, i) => toneAt(i * 0.1, f, 0.3, { type: 'sine', vol: 0.12, vibrato: 8, verbSend: 0.75, shimmer: true })); creatureVoice(0.4, 560, 740, 0.18, { type: 'triangle', vol: 0.09, breath: 0.14, filterFreq: 2100, verbSend: 0.6, shimmer: true }); },
+    // 死亡／被吃掉：先是一聲驚恐的尖叫（保留戲劇張力），再接三個下降音，
+    // 這次每個音都拖著長長的泛音尾巴散進殘響裡，像靈魂輕輕飄走
     death:   () => {
-        creatureVoice(0, 1150, 260, 0.42, { type: 'sawtooth', vol: 0.19, breath: 0.45, filterFreq: 2400, filterQ: 2.4, vibrato: { rate: 24, depth: 180 } });
-        [NOTE.A4, NOTE.E4, NOTE.C4].forEach((f, i) => toneAt(0.32 + i * 0.16, f, 0.3, { type: 'sine', vol: 0.12, vibrato: 6 }));
+        creatureVoice(0, 1150, 260, 0.42, { type: 'sawtooth', vol: 0.19, breath: 0.45, filterFreq: 2400, filterQ: 2.4, vibrato: { rate: 24, depth: 180 }, verbSend: 0.35 });
+        [NOTE.A4, NOTE.E4, NOTE.C4].forEach((f, i) => toneAt(0.32 + i * 0.18, f, 0.42, { type: 'sine', vol: 0.11, vibrato: 5, verbSend: 0.8, shimmer: true }));
     },
-    // 換造型：清亮的單一鈴音
-    twinkle: () => { toneAt(0, NOTE.A5, 0.18, { type: 'sine', vol: 0.12, vibrato: 14 }); },
-    // 確認用的小提示音（例如打開音效）
-    ding:    () => { toneAt(0, NOTE.C5, 0.07, { type: 'sine', vol: 0.12 }); toneAt(0.08, NOTE.G5, 0.12, { type: 'sine', vol: 0.12 }); },
-    // 天敵出現：警覺但不恐怖的兩音提示
-    alert:   () => { toneAt(0, 440, 0.12, { type: 'triangle', vol: 0.13 }); toneAt(0.14, 370, 0.14, { type: 'triangle', vol: 0.12 }); }
+    // 換造型：清亮的單一鈴音，帶泛音光暈
+    twinkle: () => { toneAt(0, NOTE.A5, 0.24, { type: 'sine', vol: 0.11, vibrato: 12, verbSend: 0.7, shimmer: true }); },
+    // 確認用的小提示音（例如打開音效）：保留乾淨俐落，方便辨識
+    ding:    () => { toneAt(0, NOTE.C5, 0.07, { type: 'sine', vol: 0.12, verbSend: 0.3 }); toneAt(0.08, NOTE.G5, 0.12, { type: 'sine', vol: 0.12, verbSend: 0.3 }); },
+    // 天敵出現：警覺但不恐怖的兩音提示，維持清楚的警示感，不過度空靈
+    alert:   () => { toneAt(0, 440, 0.12, { type: 'triangle', vol: 0.13, verbSend: 0.35 }); toneAt(0.14, 370, 0.14, { type: 'triangle', vol: 0.12, verbSend: 0.35 }); }
 };
 
 SFX.rebirth_stare = SFX.rebirth;   // 舊呼叫點沿用同一段重生音
